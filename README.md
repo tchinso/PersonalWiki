@@ -90,9 +90,12 @@ Markdown 기반 문서 작성 + 빠른 검색 + 위키 링크 지원
 ```
 wiki.db        # 문서 메타 / 태그 DB
 wiki_fts.db    # 본문 검색용 DB
+wiki_token.db  # 태그 추천용 색인
+wiki.lock      # 데이터 디렉터리 잠금
+wikisettings.cfg  # 서버 및 브라우저 설정
 
 doc/*.md       # 문서 본문
-doc/*.json     # 문서 메타 (sidecar)
+doc/json/*.json # 문서 메타 (sidecar)
 
 img/           # 이미지 파일
 file/          # 첨부 파일
@@ -103,10 +106,7 @@ file/          # 첨부 파일
 ## 실행 방법
 
 ```powershell
-python -m venv .venv
-.\.venv\Scripts\Activate.ps1
-python -m pip install -r requirements.txt
-python app.py
+.\dist\PersonalWiki\PersonalWiki.exe
 ```
 
 브라우저에서 접속:
@@ -114,6 +114,8 @@ python app.py
 ```
 http://127.0.0.1:6885
 ```
+
+다른 폴더에 저장된 위키를 열려면 `PersonalWiki.exe --data-dir <경로>`를 사용합니다. 기존 버전에서 옮길 때는 서버를 종료하고 데이터 폴더를 백업한 뒤 그 폴더의 `PersonalWiki.exe`와 `PersonalWikiDBFix.exe`를 교체합니다.
 
 ---
 
@@ -153,13 +155,17 @@ PersonalWikiClient는 SQLite나 문서 파일을 직접 읽지 않고 PersonalWi
 .\build.ps1
 ```
 
-빌드할 때만 Python 3(서버)과 .NET 8 SDK(네이티브 클라이언트)가 필요합니다. PATH 대신 실행 파일을 지정할 수도 있습니다.
+Windows x64 서버, 복구 도구, 데스크톱 클라이언트는 모두 Rust로 빌드합니다. 빌드에는 Rust와 MSVC C++ 빌드 도구가 필요합니다. PATH 대신 Cargo 실행 파일을 지정할 수 있습니다.
 
 ```powershell
-.\build.ps1 -PythonPath C:\path\to\python.exe -DotnetPath C:\path\to\dotnet.exe
+.\build.ps1 -CargoPath C:\path\to\cargo.exe
+.\build.ps1 -SkipClient
+.\build.ps1 -SkipServer
 ```
 
-빌드 결과는 실행 환경에 Python이나 .NET SDK를 요구하지 않습니다. `PersonalWikiClient.exe`는 self-contained 단일 파일이며 WebView2·Chromium 런타임을 사용하지 않습니다.
+서버는 SQLite와 웹 리소스를 내장합니다. 데스크톱 클라이언트는 서버의 네이티브 AST와 WebP 이미지를 직접 표시합니다. 세 실행 파일에는 필요한 코드가 포함되며 Windows의 시스템 기능을 사용합니다.
+
+`-OutputRoot`로 새 배포 폴더를 지정할 수 있습니다. 기본 빌드 경로를 다시 사용하면 기존 문서, 설정, 이미지와 데이터베이스가 유지됩니다. 검증 및 벤치마크 명령은 [마이그레이션 기록](MIGRATION.md)을 참조하세요.
 
 또는
 👉 [https://github.com/tchinso/PersonalWiki/releases/](https://github.com/tchinso/PersonalWiki/releases/) 에서 최신 릴리즈 다운로드

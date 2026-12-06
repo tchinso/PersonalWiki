@@ -1,0 +1,35 @@
+[package]
+name = "wiki-client"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+build = "../windows-resource.rs"
+
+[[bin]]
+name = "PersonalWikiClient"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+arboard = "3.6"
+caseless = "0.2"
+chrono.workspace = true
+eframe = { version = "0.34.3", default-features = false, features = ["accesskit", "default_fonts", "glow", "x11"] }
+fontdb = "0.24"
+form_urlencoded = "1"
+image = { version = "0.25", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "webp"] }
+lru = "0.16"
+percent-encoding = "2"
+rfd = "0.17"
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+ureq = { version = "3", default-features = false, features = ["json", "native-tls-no-default", "gzip"] }
+url = "2"
+webp = { version = "0.3", default-features = false }
+
+[target.'cfg(windows)'.dependencies]
+clipboard-win = "5.5"
+
+[build-dependencies]
+embed-resource = "3"

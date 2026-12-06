@@ -1,295 +1,223 @@
 [CmdletBinding()]
 param(
-  [string]$PythonPath = "python",
-  [string]$DotnetPath = "dotnet",
-  [ValidateSet("win-x64", "win-arm64", "win-x86")]
-  [string]$ClientRuntime = "win-x64",
+  [string]$CargoPath = "cargo",
+  [ValidateSet("x86_64-pc-windows-msvc", "x86_64-pc-windows-gnu")]
+  [string]$ServerTarget = "x86_64-pc-windows-msvc",
+  [ValidateSet("release", "release-size")]
+  [string]$ServerProfile = "release",
+  [string]$OutputRoot = (Join-Path $PSScriptRoot "dist"),
+  [string]$ClientOutputPath,
+  [switch]$SkipServer,
   [switch]$SkipClient
 )
 
 $ErrorActionPreference = "Stop"
 
-$utf8NoBomEncoding = New-Object System.Text.UTF8Encoding -ArgumentList $false
-
-function Convert-ToUtf8NoBomFile {
-  param(
-    [Parameter(Mandatory = $true)]
-    [string]$Path
-  )
-
-  if (-not (Test-Path -LiteralPath $Path)) {
-    return
-  }
-
-  $resolvedPath = (Resolve-Path -LiteralPath $Path).Path
-  $text = [System.IO.File]::ReadAllText($resolvedPath)
-  [System.IO.File]::WriteAllText($resolvedPath, $text, $utf8NoBomEncoding)
-}
-
-function Resolve-BuildExecutable {
-  param(
-    [Parameter(Mandatory = $true)]
-    [string]$Requested,
-    [Parameter(Mandatory = $true)]
-    [string]$DisplayName
-  )
-
+function Resolve-Executable([string]$Requested) {
   if (Test-Path -LiteralPath $Requested -PathType Leaf) {
-    $candidate = (Resolve-Path -LiteralPath $Requested).Path
+    return (Resolve-Path -LiteralPath $Requested).Path
   }
-  else {
-    $command = Get-Command $Requested -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-    if (-not $command) {
-      throw "$DisplayName executable not found. Pass -$($DisplayName)Path with its full path."
-    }
-    $candidate = $command.Source
-  }
+  return (Get-Command $Requested -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+}
 
+function Write-RustNotices($Metadata, [string[]]$RootPackages, [string]$Product, [string]$Destination) {
+  $packages = @{}
+  $graph = @{}
+  $dependencies = New-Object 'System.Collections.Generic.Queue[string]'
+  foreach ($package in $metadata.packages) {
+    $packages[$package.id] = $package
+    if ($package.name -in $RootPackages -and $metadata.workspace_members -contains $package.id) {
+      $dependencies.Enqueue($package.id)
+    }
+  }
+  foreach ($node in $metadata.resolve.nodes) { $graph[$node.id] = $node }
+  $visited = @{}
+  $notices = New-Object System.Text.StringBuilder
+  [void]$notices.AppendLine("Third-party runtime components of $Product")
+  while ($dependencies.Count -gt 0) {
+    $id = $dependencies.Dequeue()
+    if ($visited.ContainsKey($id)) { continue }
+    $visited[$id] = $true
+    foreach ($dependency in $graph[$id].deps) {
+      if (@($dependency.dep_kinds | Where-Object { $null -eq $_.kind }).Count -gt 0) {
+        $dependencies.Enqueue($dependency.pkg)
+      }
+    }
+    $package = $packages[$id]
+    if ($metadata.workspace_members -contains $package.id) { continue }
+    [void]$notices.AppendLine()
+    [void]$notices.AppendLine("$($package.name) $($package.version) ($($package.license))")
+    if ($package.repository) { [void]$notices.AppendLine($package.repository) }
+    $directory = Split-Path -Parent $package.manifest_path
+    $files = Get-ChildItem -LiteralPath $directory -File | Where-Object {
+      $_.Name -match '^(licen[cs]e|copying|copyright|notice)([._-]|$)'
+    }
+    $licensePaths = @($files | ForEach-Object { $_.FullName })
+    if ($package.license_file) { $licensePaths += Join-Path $directory $package.license_file }
+    # These source and font assets are compiled into the executable. Their
+    # license files are outside the crate root.
+    if ($package.name -eq "libwebp-sys") {
+      $licensePaths += Join-Path $directory "vendor\COPYING"
+      $licensePaths += Join-Path $directory "vendor\PATENTS"
+    }
+    if ($package.name -eq "epaint_default_fonts") {
+      $licensePaths += @(Get-ChildItem -LiteralPath (Join-Path $directory "fonts") -File -Filter "*.txt" |
+        ForEach-Object { $_.FullName })
+    }
+    foreach ($path in ($licensePaths | Sort-Object -Unique)) {
+      [void]$notices.AppendLine()
+      [void]$notices.AppendLine([IO.Path]::GetFileName($path))
+      [void]$notices.AppendLine([IO.File]::ReadAllText($path))
+    }
+  }
+  [IO.File]::WriteAllText($Destination, $notices.ToString(), (New-Object System.Text.UTF8Encoding($false)))
+}
+
+function Copy-Default([string]$Source, [string]$Destination) {
+  if (-not (Test-Path -LiteralPath $Destination)) {
+    # File.Copy's create-new behavior also protects data if another process
+    # adds the destination between the existence check and this copy.
+    [IO.File]::Copy($Source, $Destination, $false)
+  }
+}
+
+function Install-Products([array]$Products) {
+  $installed = New-Object 'System.Collections.Generic.List[object]'
   try {
-    & $candidate --version *> $null
-  }
-  catch {
-    throw "$DisplayName executable could not be started: $candidate"
-  }
-  if ($LASTEXITCODE -ne 0) {
-    throw "$DisplayName executable is not usable: $candidate"
-  }
-  return $candidate
-}
-
-function Resolve-PythonBuildExecutable {
-  param(
-    [Parameter(Mandatory = $true)]
-    [string]$Requested,
-    [Parameter(Mandatory = $true)]
-    [bool]$AllowLauncherFallback
-  )
-
-  try {
-    return Resolve-BuildExecutable -Requested $Requested -DisplayName "Python"
-  }
-  catch {
-    if (-not $AllowLauncherFallback) {
-      throw
+    foreach ($product in $Products) {
+      [void][IO.Directory]::CreateDirectory($product.Destination)
+      foreach ($name in ($product.Executables + @("LICENSE", "THIRD-PARTY-NOTICES.txt"))) {
+        $source = Join-Path $product.Stage $name
+        $target = Join-Path $product.Destination $name
+        $suffix = [guid]::NewGuid().ToString("N")
+        $pending = Join-Path $product.Destination ".$name.$suffix.new"
+        $backup = Join-Path $product.Destination ".$name.$suffix.previous"
+        $hadOriginal = [IO.File]::Exists($target)
+        try {
+          [IO.File]::Copy($source, $pending, $false)
+          if ($hadOriginal) {
+            if ((Get-Item -LiteralPath $target -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) {
+              throw "Cannot replace linked distribution file $target."
+            }
+            [IO.File]::Replace($pending, $target, $backup)
+          } else {
+            [IO.File]::Move($pending, $target)
+          }
+          $installed.Add(@{Target=$target; Backup=$backup; HadOriginal=$hadOriginal})
+        } finally {
+          if ([IO.File]::Exists($pending)) { [IO.File]::Delete($pending) }
+        }
+      }
     }
-  }
-
-  return Resolve-BuildExecutable -Requested "py" -DisplayName "Python"
-}
-
-function Restore-RuntimeState {
-  param(
-    [Parameter(Mandatory = $true)]
-    [string]$BackupDistribution,
-    [Parameter(Mandatory = $true)]
-    [string]$DestinationDistribution
-  )
-
-  foreach ($directoryName in @("doc", "img", "file", "db_backups")) {
-    $source = Join-Path $BackupDistribution $directoryName
-    if (Test-Path -LiteralPath $source -PathType Container) {
-      Copy-Item -LiteralPath $source -Destination $DestinationDistribution -Recurse -Force
+  } catch {
+    for ($index = $installed.Count - 1; $index -ge 0; $index--) {
+      $entry = $installed[$index]
+      try {
+        if ($entry.HadOriginal) {
+          [IO.File]::Replace($entry.Backup, $entry.Target, [NullString]::Value)
+        } else {
+          [IO.File]::Delete($entry.Target)
+        }
+      } catch {
+        Write-Warning "Could not restore $($entry.Target). Previous copy: $($entry.Backup). $($_.Exception.Message)"
+      }
     }
+    throw
   }
-
-  Get-ChildItem -LiteralPath $BackupDistribution -File -Force -ErrorAction SilentlyContinue |
-    Where-Object { $_.Name -like "wiki*.db*" -or $_.Name -eq "wikisettings.cfg" } |
-    ForEach-Object {
-      Copy-Item -LiteralPath $_.FullName -Destination $DestinationDistribution -Force
-    }
-}
-
-function Restore-DistributionBackup {
-  param(
-    [Parameter(Mandatory = $true)]
-    [string]$BackupDistribution,
-    [Parameter(Mandatory = $true)]
-    [string]$DestinationDistribution,
-    [Parameter(Mandatory = $true)]
-    [string]$AllowedParent
-  )
-
-  if (-not (Test-Path -LiteralPath $BackupDistribution -PathType Container)) {
-    throw "Backup distribution is missing: $BackupDistribution"
-  }
-
-  $resolvedParent = [System.IO.Path]::GetFullPath($AllowedParent).TrimEnd(
-    [System.IO.Path]::DirectorySeparatorChar,
-    [System.IO.Path]::AltDirectorySeparatorChar
-  )
-  $resolvedDestination = [System.IO.Path]::GetFullPath($DestinationDistribution)
-  $expectedDestination = Join-Path $resolvedParent "PersonalWiki"
-  if (-not [string]::Equals($resolvedDestination, $expectedDestination, [System.StringComparison]::OrdinalIgnoreCase)) {
-    throw "Refusing to replace an unexpected distribution path: $resolvedDestination"
-  }
-
-  $resolvedBackup = [System.IO.Path]::GetFullPath($BackupDistribution)
-  $destinationPrefix = $resolvedDestination + [System.IO.Path]::DirectorySeparatorChar
-  if ($resolvedBackup.StartsWith($destinationPrefix, [System.StringComparison]::OrdinalIgnoreCase)) {
-    throw "Refusing to restore a backup located inside the destination: $resolvedBackup"
-  }
-
-  if (Test-Path -LiteralPath $resolvedDestination) {
-    $destinationItem = Get-Item -LiteralPath $resolvedDestination -Force
-    if ($destinationItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) {
-      throw "Refusing to replace a reparse-point destination: $resolvedDestination"
-    }
-    Remove-Item -LiteralPath $resolvedDestination -Recurse -Force
-  }
-
-  New-Item -ItemType Directory -Path $resolvedDestination -Force | Out-Null
-  Get-ChildItem -LiteralPath $BackupDistribution -Force | ForEach-Object {
-    Copy-Item -LiteralPath $_.FullName -Destination $resolvedDestination -Recurse -Force
+  foreach ($entry in $installed) {
+    if ($entry.HadOriginal) { [IO.File]::Delete($entry.Backup) }
   }
 }
 
-$projectRoot = (Resolve-Path -LiteralPath $PSScriptRoot).Path
-$distRoot = Join-Path $projectRoot "dist"
-$distDir = Join-Path $distRoot "PersonalWiki"
-$requirementsPath = Join-Path $projectRoot "requirements.txt"
-$appPath = Join-Path $projectRoot "app.py"
-$dbFixPath = Join-Path $projectRoot "personal_wiki_db_fix.py"
-$templatesDir = Join-Path $projectRoot "templates"
-$staticDir = Join-Path $projectRoot "static"
-$imageSourceDir = Join-Path $projectRoot "img"
-$settingsSourcePath = Join-Path $projectRoot "wikisettings.cfg"
-$serverBuildDir = Join-Path $projectRoot "build\PersonalWiki"
-$dbFixBuildDir = Join-Path $projectRoot "build\PersonalWikiDBFix"
-$runtimeBackup = Join-Path ([System.IO.Path]::GetTempPath()) ("PersonalWiki-build-backup-" + [guid]::NewGuid().ToString("N"))
-$backupDistribution = Join-Path $runtimeBackup "PersonalWiki"
-$hasDistributionBackup = $false
-$buildSucceeded = $false
-$recoverySucceeded = $false
+if ($SkipServer -and $SkipClient) { throw "Select at least one product to build." }
 
-$pythonExe = Resolve-PythonBuildExecutable `
-  -Requested $PythonPath `
-  -AllowLauncherFallback (-not $PSBoundParameters.ContainsKey("PythonPath"))
-$dotnetExe = $null
-if (-not $SkipClient) {
-  $dotnetExe = Resolve-BuildExecutable -Requested $DotnetPath -DisplayName "Dotnet"
+$cargo = Resolve-Executable $CargoPath
+$project = (Resolve-Path -LiteralPath $PSScriptRoot).Path
+$manifest = Join-Path $project "Cargo.toml"
+$output = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputRoot)
+$backend = Join-Path $output "PersonalWiki"
+$client = if ($ClientOutputPath) {
+  $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($ClientOutputPath)
+} else {
+  Join-Path $output "PersonalWikiClient"
 }
-$iconPath = (Resolve-Path -LiteralPath (Join-Path $imageSourceDir "icon.ico")).Path
-
-try {
-  if (Test-Path -LiteralPath $distDir -PathType Container) {
-    New-Item -ItemType Directory -Path $runtimeBackup -Force | Out-Null
-    Copy-Item -LiteralPath $distDir -Destination $runtimeBackup -Recurse -Force
-    if (-not (Test-Path -LiteralPath $backupDistribution -PathType Container)) {
-      throw "Could not create a complete distribution backup at: $backupDistribution"
+if (-not $SkipServer -and -not $SkipClient -and $backend.TrimEnd('\', '/') -eq $client.TrimEnd('\', '/')) {
+  throw "The server and client need distinct distribution directories."
+}
+$tempRoot = [IO.Path]::GetFullPath([IO.Path]::GetTempPath())
+$stage = Join-Path $tempRoot ("PersonalWiki-build-" + [guid]::NewGuid().ToString("N"))
+$products = @(
+  if (-not $SkipServer) {
+    @{
+      Name = "PersonalWiki and PersonalWikiDBFix"
+      Packages = @("wiki-server", "wiki-storage")
+      Executables = @("PersonalWiki.exe", "PersonalWikiDBFix.exe")
+      Destination = $backend
+      Stage = Join-Path $stage "Server"
     }
-    $hasDistributionBackup = $true
   }
-
-  Write-Host "[1/4] Installing Python build dependencies..."
-  & $pythonExe -m pip install -r $requirementsPath
-  if ($LASTEXITCODE -ne 0) {
-    throw "Dependency installation failed."
-  }
-
-  Write-Host "[2/4] Building PersonalWiki.exe (onedir) with PyInstaller..."
-  New-Item -ItemType Directory -Path $serverBuildDir -Force | Out-Null
-  & $pythonExe -m PyInstaller --noconfirm --clean --onedir --name PersonalWiki `
-    --distpath $distRoot `
-    --workpath $serverBuildDir `
-    --specpath $serverBuildDir `
-    --add-data "$templatesDir;templates" `
-    --add-data "$staticDir;static" `
-    --add-data "$imageSourceDir;img" `
-    --icon "$iconPath" `
-    $appPath
-  if ($LASTEXITCODE -ne 0) {
-    throw "PyInstaller build failed. If dist\\PersonalWiki is in use, close the running EXE and try again."
-  }
-
-  Write-Host "[3/4] Building PersonalWikiDBFix.exe (onefile) next to PersonalWiki.exe..."
-  New-Item -ItemType Directory -Path $dbFixBuildDir -Force | Out-Null
-  & $pythonExe -m PyInstaller --noconfirm --clean --onefile --name PersonalWikiDBFix `
-    --distpath $distDir `
-    --workpath $dbFixBuildDir `
-    --specpath $dbFixBuildDir `
-    --icon "$iconPath" `
-    $dbFixPath
-  if ($LASTEXITCODE -ne 0) {
-    throw "PyInstaller build for PersonalWikiDBFix failed."
-  }
-
-  foreach ($directoryName in @("doc", "img", "file")) {
-    New-Item -ItemType Directory -Path (Join-Path $distDir $directoryName) -Force | Out-Null
-  }
-  Copy-Item -Path (Join-Path $imageSourceDir "*") -Destination (Join-Path $distDir "img") -Force
-  Convert-ToUtf8NoBomFile -Path $settingsSourcePath
-  $distSettingsPath = Join-Path $distDir "wikisettings.cfg"
-  Copy-Item -LiteralPath $settingsSourcePath -Destination $distSettingsPath -Force
-  Convert-ToUtf8NoBomFile -Path $distSettingsPath
-
-  if ($hasDistributionBackup) {
-    Restore-RuntimeState -BackupDistribution $backupDistribution -DestinationDistribution $distDir
-  }
-  Convert-ToUtf8NoBomFile -Path $distSettingsPath
-
-  $syntaxDocName = -join @([char]0xC704, [char]0xD0A4, "-", [char]0xBB38, [char]0xBC95, "-", [char]0xC124, [char]0xBA85, [char]0xC11C)
-  $sourceDocDir = Join-Path $projectRoot "doc"
-  $sourceJsonDir = Join-Path $sourceDocDir "json"
-  $sourceSyntaxDoc = Join-Path $sourceDocDir ($syntaxDocName + ".md")
-  $sourceSyntaxJson = Join-Path $sourceJsonDir ($syntaxDocName + ".json")
-  $distDocDir = Join-Path $distDir "doc"
-  $distJsonDir = Join-Path $distDocDir "json"
-  New-Item -ItemType Directory -Path $distDocDir -Force | Out-Null
-  New-Item -ItemType Directory -Path $distJsonDir -Force | Out-Null
-  if (Test-Path -LiteralPath $sourceSyntaxDoc) {
-    Copy-Item -LiteralPath $sourceSyntaxDoc -Destination (Join-Path $distDocDir ($syntaxDocName + ".md")) -Force
-  }
-  if (Test-Path -LiteralPath $sourceSyntaxJson) {
-    Copy-Item -LiteralPath $sourceSyntaxJson -Destination (Join-Path $distJsonDir ($syntaxDocName + ".json")) -Force
-  }
-
   if (-not $SkipClient) {
-    $clientBuildScript = Join-Path $projectRoot "PersonalWikiClient\build.ps1"
-    $clientDistDir = Join-Path $distRoot "PersonalWikiClient"
-    Write-Host "[4/4] Building PersonalWikiClient.exe (self-contained native renderer)..."
-    & $clientBuildScript `
-      -DotnetPath $dotnetExe `
-      -Configuration "Release" `
-      -Runtime $ClientRuntime `
-      -OutputPath $clientDistDir
-    if ($LASTEXITCODE -ne 0) {
-      throw "PersonalWikiClient build failed."
+    @{
+      Name = "PersonalWikiClient"
+      Packages = @("wiki-client")
+      Executables = @("PersonalWikiClient.exe")
+      Destination = $client
+      Stage = Join-Path $stage "Client"
     }
+  }
+)
+
+New-Item -ItemType Directory -Path $stage | Out-Null
+try {
+  $buildArgs = @("build", "--locked", "--manifest-path", $manifest, "--profile", $ServerProfile,
+    "--target", $ServerTarget)
+  foreach ($product in $products) {
+    foreach ($package in $product.Packages) { $buildArgs += @("--package", $package) }
+    foreach ($exe in $product.Executables) { $buildArgs += @("--bin", [IO.Path]::GetFileNameWithoutExtension($exe)) }
+  }
+  & $cargo @buildArgs
+  if ($LASTEXITCODE -ne 0) { throw "PersonalWiki Rust build failed." }
+
+  $metadataJson = & $cargo metadata --locked --format-version 1 --filter-platform $ServerTarget --manifest-path $manifest
+  if ($LASTEXITCODE -ne 0) { throw "Cargo could not locate the build or enumerate runtime packages." }
+  $metadata = ($metadataJson -join [Environment]::NewLine) | ConvertFrom-Json
+  $binaries = Join-Path (Join-Path $metadata.target_directory $ServerTarget) $ServerProfile
+  foreach ($product in $products) {
+    [void][IO.Directory]::CreateDirectory($product.Stage)
+    foreach ($exe in $product.Executables) {
+      Copy-Item -LiteralPath (Join-Path $binaries $exe) -Destination $product.Stage
+    }
+    Copy-Item -LiteralPath (Join-Path $project "LICENSE") -Destination $product.Stage
+    Write-RustNotices $metadata $product.Packages $product.Name (Join-Path $product.Stage "THIRD-PARTY-NOTICES.txt")
   }
 
-  $buildSucceeded = $true
-}
-catch {
-  $buildFailure = $_
-  if ($hasDistributionBackup) {
-    try {
-      Restore-DistributionBackup `
-        -BackupDistribution $backupDistribution `
-        -DestinationDistribution $distDir `
-        -AllowedParent $distRoot
-      $recoverySucceeded = $true
-      Write-Warning "Build failed; the previous PersonalWiki distribution was restored."
+  if (-not $SkipServer) {
+    foreach ($relative in @("doc", "doc\json", "img", "file")) {
+      [void][IO.Directory]::CreateDirectory((Join-Path $backend $relative))
     }
-    catch {
-      Write-Warning "Build failed and automatic recovery also failed. The backup remains at: $runtimeBackup. Recovery error: $($_.Exception.Message)"
+    Copy-Default (Join-Path $project "wikisettings.cfg") (Join-Path $backend "wikisettings.cfg")
+    Get-ChildItem -LiteralPath (Join-Path $project "img") -File | ForEach-Object {
+      Copy-Default $_.FullName (Join-Path (Join-Path $backend "img") $_.Name)
+    }
+    $syntaxDoc = -join @([char]0xC704, [char]0xD0A4, "-", [char]0xBB38, [char]0xBC95, "-", [char]0xC124, [char]0xBA85, [char]0xC11C)
+    foreach ($relative in @("doc\$syntaxDoc.md", "doc\json\$syntaxDoc.json")) {
+      Copy-Default (Join-Path $project $relative) (Join-Path $backend $relative)
     }
   }
-  throw $buildFailure
-}
-finally {
-  if (Test-Path -LiteralPath $runtimeBackup) {
-    if ($buildSucceeded -or $recoverySucceeded -or -not $hasDistributionBackup) {
-      Remove-Item -LiteralPath $runtimeBackup -Recurse -Force
-    }
-    else {
-      Write-Warning "Build backup was retained for manual recovery: $runtimeBackup"
+  Install-Products $products
+} finally {
+  if (Test-Path -LiteralPath $stage) {
+    $resolvedStage = (Resolve-Path -LiteralPath $stage).Path
+    if ([IO.Path]::GetDirectoryName($resolvedStage).TrimEnd('\') -eq $tempRoot.TrimEnd('\') -and
+        [IO.Path]::GetFileName($resolvedStage) -match '^PersonalWiki-build-[0-9a-f]{32}$' -and
+        -not ((Get-Item -LiteralPath $resolvedStage -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+      Remove-Item -LiteralPath $resolvedStage -Recurse -Force
     }
   }
 }
 
-Write-Host "Build complete."
-Write-Host "Run: $(Join-Path $distDir 'PersonalWiki.exe')"
-Write-Host "Fix tool: $(Join-Path $distDir 'PersonalWikiDBFix.exe')"
-if (-not $SkipClient) {
-  Write-Host "Native client: $(Join-Path $distRoot 'PersonalWikiClient\PersonalWikiClient.exe')"
+if (-not $SkipServer) {
+  Write-Host "Run: $(Join-Path $backend 'PersonalWiki.exe')"
+  Write-Host "Fix tool: $(Join-Path $backend 'PersonalWikiDBFix.exe')"
 }
+if (-not $SkipClient) { Write-Host "Native client: $(Join-Path $client 'PersonalWikiClient.exe')" }

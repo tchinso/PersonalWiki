@@ -6,11 +6,17 @@ namespace PersonalWikiClient;
 internal static class Program
 {
     [STAThread]
-    private static int Main()
+    private static int Main(string[] args)
     {
         try
         {
             ApplicationConfiguration.Initialize();
+            if (args is ["--backend", var address])
+            {
+                RunLiveBackendSmokeTest(new Uri(address));
+                Console.WriteLine("Live backend smoke test passed through the native client.");
+                return 0;
+            }
             var fixturePath = Path.Combine(AppContext.BaseDirectory, "native-renderer-fixture.json");
             using var fixture = JsonDocument.Parse(File.ReadAllText(fixturePath));
             var payload = DocumentPayload.FromJson(fixture.RootElement);
@@ -126,6 +132,46 @@ internal static class Program
         {
             Console.Error.WriteLine(error);
             return 1;
+        }
+    }
+
+    private static void RunLiveBackendSmokeTest(Uri address)
+    {
+        Assert(address.IsLoopback, "live smoke target");
+        using var api = new ClientApi(address.Port);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var token = timeout.Token;
+        var request = new SaveDocumentRequest($"Live smoke {Guid.NewGuid():N}",
+            "# 네이티브 렌더러\n\n**SQLite** [[Home|홈 문서]]\n\n==강조==\n",
+            ["live-smoke", "compatibility"], SaveAsIs: true);
+        var saved = api.CreateDocumentAsync(request, token).GetAwaiter().GetResult();
+        Assert(saved.IsSuccess && saved.Document is not null, "live document creation");
+        var slug = saved.Document!.Slug;
+        try
+        {
+            var document = api.GetDocumentAsync(slug, token).GetAwaiter().GetResult();
+            Assert(document.Document.Content == request.Content, "live source and model");
+            var search = api.SearchAsync("SQLite", token).GetAwaiter().GetResult();
+            Assert(search.Any(item => item.Slug == slug), "live search");
+            var tags = api.GetTagDocumentsAsync("live-smoke", token).GetAwaiter().GetResult();
+            Assert(tags.Any(item => item.Slug == slug), "live tag collection");
+            var preview = api.RenderAsync(request.Content, token).GetAwaiter().GetResult();
+            Assert(preview.Ast.Count == document.Ast.Count && preview.Ast.Count > 0, "live native AST");
+
+            using var host = new Form { Size = new Size(800, 600) };
+            using var renderer = new NativeMarkdownRenderer { Dock = DockStyle.Fill };
+            using var font = new Font("Segoe UI", 10);
+            host.Controls.Add(renderer);
+            host.CreateControl();
+            renderer.CreateControl();
+            renderer.Render(document.Ast, new RendererActions(), font);
+            var controls = Descendants(renderer).ToArray();
+            Assert(HasText<Label>(controls, "네이티브 렌더러"), "live native heading");
+            Assert(controls.OfType<LinkLabel>().Any(label => label.Text == "홈 문서"), "live wiki link");
+        }
+        finally
+        {
+            Task.Run(() => api.DeleteDocumentAsync(slug, CancellationToken.None)).GetAwaiter().GetResult();
         }
     }
 
