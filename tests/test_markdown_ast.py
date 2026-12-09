@@ -228,6 +228,32 @@ Inline {{Template}} template.
         self.assertEqual(len(linebreaks), 1)
         self.assertEqual(linebreaks[0]["attrs"], {"source": "html_br"})
 
+    def test_callout_uses_inline_syntax_for_each_line(self) -> None:
+        source = (
+            "!!!info [[Known|**Wiki**]] ==mark== <unsafe>\n"
+            "!!!info \\[[Known]] ![[icon.png|Icon]] [ref] {{Template}}\n"
+            "!!!warn `[[Known]]`\n\n"
+            "[ref]: https://example.test\n"
+        )
+        info, warn = nodes_of_type(self.render_ast(source), "callout")
+        links = nodes_of_type(info["children"], "link")
+        self.assertEqual([node["attrs"]["url"] for node in links], ["/doc/known", "https://example.test"])
+        self.assertEqual(links[0]["children"][0]["type"], "strong")
+        self.assertEqual(len(nodes_of_type(info["children"], "linebreak")), 1)
+        self.assertEqual(warn["children"][0]["type"], "codespan")
+
+        rendered = self.engine.render(
+            source,
+            resolve_doc_reference=self.resolve_doc_reference,
+            read_document=self.read_document,
+            list_tag_documents=self.list_tag_documents,
+        )
+        self.assertIn('<div class="callout-content"><a href="/doc/known"><strong>Wiki</strong></a>', rendered)
+        self.assertIn("<mark>mark</mark> &lt;unsafe&gt;<br />\n[[Known]]", rendered)
+        self.assertIn('<img src="/img/icon.png" alt="Icon" />', rendered)
+        self.assertIn('<a href="https://example.test">ref</a>', rendered)
+        self.assertIn("Template <strong>body</strong>", rendered)
+
     def test_existing_html_renderer_keeps_personal_wiki_features(self) -> None:
         rendered = self.engine.render(
             """# Title

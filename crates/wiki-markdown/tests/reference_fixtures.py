@@ -69,6 +69,9 @@ def generate(include_corpus=False):
                      "and ||{{Circular}}||, followed by {{TOC1}}.\n\n{{Missing <&>}}\n\n{{Broken File}}",
         "malformed folded template": "||{{ }}|| then ||hi||",
         "callouts": "intro\n!!! note <unsafe>& text\n!!! note second 'line'\n!!! warn next\n",
+        "callout inline syntax": "!!!info [[Known|**Wiki**]] ==mark== ||hide||\n"
+                                 "!!!info \\[[Known]] ![[icon.png|Icon]] {{Template}}\n"
+                                 "!!!warn `[[Known]]` [[Missing]]\n",
         "indented extensions": "    {{TOC}}\n    !!! note x\n    ![[abc123.webp,width=300]]\n",
         "variably sized table": "| A | B |\n| :--- | ---: |\n| one | two |\n| ----- | --- |\n| big | <br> |",
         "table rows with spans": "| A | B | C |\n| --- | --- | --- |\n| 1 | 2 | 3 |\n| ------ | --- |\n"

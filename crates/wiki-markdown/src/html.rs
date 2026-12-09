@@ -178,14 +178,13 @@ impl Renderer {
                 let level = node.string("level");
                 let icon = node.string("icon");
                 let label = node.string("label");
-                write!(html, "<div class=\"callout callout-{level}\"><span class=\"callout-icon\" aria-label=\"{label}\" title=\"{label}\">{icon}</span><span class=\"callout-content\">").unwrap();
-                for (index, line) in node.text.split('\n').enumerate() {
-                    if index > 0 {
-                        html.push_str("<br>\n");
-                    }
-                    escaped(html, line, true);
-                }
-                html.push_str("</span></div>\n");
+                write!(html, "<div class=\"callout callout-{level}\"><span class=\"callout-icon\" aria-label=\"{label}\" title=\"{label}\">{icon}</span>").unwrap();
+                self.wrapped(
+                    "<div class=\"callout-content\">",
+                    node,
+                    "</div></div>\n",
+                    html,
+                );
             }
             K::Template => {
                 if node.boolean("folded") {

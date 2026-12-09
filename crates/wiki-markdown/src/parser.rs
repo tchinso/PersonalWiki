@@ -375,7 +375,17 @@ impl<'a> DocumentParser<'a> {
 
     fn extension(&mut self, extension: Extension, allow_templates: bool, depth: usize) -> AstNode {
         match extension {
-            Extension::Callout(node) | Extension::Embed(node) => node,
+            Extension::Callout(mut node) => {
+                for (index, line) in node.text.split('\n').enumerate() {
+                    if index > 0 {
+                        node.children.push(AstNode::new(K::Linebreak));
+                    }
+                    node.children
+                        .extend(self.inline(line, allow_templates, true, depth + 1));
+                }
+                node
+            }
+            Extension::Embed(node) => node,
             Extension::Template {
                 reference,
                 inline,

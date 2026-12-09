@@ -337,9 +337,28 @@ class PersonalWikiRenderer(mistune.HTMLRenderer):
         return (
             f'<div class="callout callout-{level}">'
             f'<span class="callout-icon" aria-label="{safe_label}" title="{safe_label}">{icon}</span>'
-            f'<span class="callout-content">{text}</span>'
+            f'<div class="callout-content">{text}</div>'
             "</div>\n"
         )
+
+    def render_token(self, token: dict, state: BlockState) -> str:
+        if token["type"] == "callout_line":
+            return self.render_tokens(self._callout_html_tokens(token["children"]), state)
+        return super().render_token(token, state)
+
+    @classmethod
+    def _callout_html_tokens(cls, tokens):
+        # Keep raw tags literal in reference callouts except for documented inline markup.
+        for token in tokens:
+            if token["type"] == "inline_html" and not any(
+                rule.fullmatch(token["raw"])
+                for rule in (AST_BR_HTML_RE, AST_KBD_OPEN_HTML_RE, AST_KBD_CLOSE_HTML_RE)
+            ):
+                yield {"type": "text", "raw": token["raw"]}
+            elif "children" in token:
+                yield {**token, "children": list(cls._callout_html_tokens(token["children"]))}
+            else:
+                yield token
 
     def template_block(self, text: str) -> str:
         return text
@@ -777,22 +796,14 @@ def _parse_callout(block: mistune.BlockParser, match: Match[str], state: BlockSt
     if not level or not bodies:
         return None
 
-    if _is_ast_rendering(state.env):
-        state.append_token(
-            {
-                "type": "callout",
-                "attrs": {"level": level, "lines": bodies},
-            }
-        )
-        return match.end()
-
-    state.append_token(
-        {
-            "type": "callout",
-            "raw": "<br>\n".join(html.escape(body) for body in bodies),
-            "attrs": {"level": level},
-        }
-    )
+    # Let Mistune parse each body after collecting document link definitions.
+    children: list[dict[str, object]] = []
+    for index, body in enumerate(bodies):
+        if index:
+            children.append({"type": "linebreak"})
+        children.append({"type": "callout_line", "text": body})
+    attrs = {"level": level, "lines": bodies} if _is_ast_rendering(state.env) else {"level": level}
+    state.append_token({"type": "callout", "children": children, "attrs": attrs})
     return match.end()
 
 
@@ -1298,6 +1309,11 @@ class PersonalWikiAstSerializer:
         if node_type == "image":
             attrs.setdefault("alt", _ast_plain_text(children))
         if node_type == "callout":
+            children = [
+                inline
+                for child in children
+                for inline in (child["children"] if child["type"] == "callout_line" else [child])
+            ]
             lines = attrs.get("lines")
             if isinstance(lines, list):
                 text = "\n".join(str(line) for line in lines)

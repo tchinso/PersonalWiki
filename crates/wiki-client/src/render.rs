@@ -1412,11 +1412,25 @@ mod tests {
     }
 
     #[test]
-    fn native_link_widget_dispatches_click() {
-        let nodes: Vec<AstNode> = serde_json::from_value(serde_json::json!([{
-            "type": "paragraph",
-            "children": [{"type":"link", "text":"Open note", "attrs":{"url":"/doc/note"}}]
-        }]))
+    fn native_link_widgets_dispatch_clicks_in_paragraphs_and_callouts() {
+        let nodes: Vec<AstNode> = serde_json::from_value(serde_json::json!([
+            {
+                "type": "paragraph",
+                "children": [{"type":"link", "text":"Open note", "attrs":{"url":"/doc/note"}}]
+            },
+            {
+                "type": "callout",
+                "text": "First callout line\n[[Another note|Open callout link]]",
+                "attrs": {"level":"info"},
+                "children": [
+                    {"type":"text", "text":"First callout line"},
+                    {"type":"linebreak"},
+                    {"type":"link", "attrs":{"url":"/doc/another-note"}, "children":[
+                        {"type":"text", "text":"Open callout link"}
+                    ]}
+                ]
+            }
+        ]))
         .unwrap();
         let root = Rect::from_min_size(pos2(0.0, 0.0), vec2(640.0, 320.0));
         let ctx = egui::Context::default();
@@ -1429,27 +1443,39 @@ mod tests {
         let first = ctx.run_ui(input(Vec::new()), |ui| {
             renderer.show(ui, &nodes, |_| ImageState::Failed);
         });
-        let position = first
-            .shapes
-            .iter()
-            .find_map(|shape| text_position(&shape.shape, "Open note"))
-            .unwrap();
+        let position = |text| {
+            first
+                .shapes
+                .iter()
+                .find_map(|shape| text_position(&shape.shape, text))
+                .unwrap()
+        };
+        let callout_link = position("Open callout link");
+        assert!(callout_link.y > position("First callout line").y);
         let mut actions = Vec::new();
-        for pressed in [true, false] {
-            let events = vec![
-                egui::Event::PointerMoved(position),
-                egui::Event::PointerButton {
-                    pos: position,
-                    button: egui::PointerButton::Primary,
-                    pressed,
-                    modifiers: egui::Modifiers::NONE,
-                },
-            ];
-            let _ = ctx.run_ui(input(events), |ui| {
-                actions.extend(renderer.show(ui, &nodes, |_| ImageState::Failed));
-            });
+        for position in [position("Open note"), callout_link] {
+            for pressed in [true, false] {
+                let events = vec![
+                    egui::Event::PointerMoved(position),
+                    egui::Event::PointerButton {
+                        pos: position,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ];
+                let _ = ctx.run_ui(input(events), |ui| {
+                    actions.extend(renderer.show(ui, &nodes, |_| ImageState::Failed));
+                });
+            }
         }
-        assert_eq!(actions, [RenderAction::OpenDocument("note".into())]);
+        assert_eq!(
+            actions,
+            [
+                RenderAction::OpenDocument("note".into()),
+                RenderAction::OpenDocument("another-note".into()),
+            ]
+        );
     }
 
     #[test]
