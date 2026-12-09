@@ -761,6 +761,7 @@ pub(super) struct Cell {
     pub text: String,
     pub alignment: Option<&'static str>,
     pub colspan: usize,
+    pub rowspan: usize,
 }
 
 pub(super) struct Table {
@@ -921,27 +922,40 @@ fn table_at(lines: &[(usize, &str)], first: usize) -> Option<(usize, Option<Tabl
             .collect();
         (Some(widths), spans)
     };
-    let make_cells = |columns: Vec<&str>, id: usize| {
-        columns
-            .into_iter()
-            .zip(&layouts[id])
-            .zip(&spans[id])
-            .map(|((text, &(_, alignment)), &colspan)| Cell {
+    let mut rows = Vec::<Vec<Cell>>::with_capacity(body.len() + 1);
+    let mut above: Vec<Option<(usize, usize)>> = vec![None; layouts[0].len()];
+    let mut active_layout = 0;
+    for (columns, id) in std::iter::once((header, 0)).chain(body) {
+        if id != active_layout {
+            above.clear();
+            above.resize(layouts[id].len(), None);
+            active_layout = id;
+        }
+        let mut row = Vec::with_capacity(columns.len());
+        for (index, (text, origin)) in columns.into_iter().zip(&mut above).enumerate() {
+            if text == "="
+                && let Some((row_index, cell_index)) = *origin
+            {
+                rows[row_index][cell_index].rowspan += 1;
+                continue;
+            }
+            *origin = Some((rows.len(), row.len()));
+            row.push(Cell {
                 text: text.to_owned(),
-                alignment,
-                colspan,
-            })
-            .collect()
-    };
+                alignment: layouts[id][index].1,
+                colspan: spans[id][index],
+                rowspan: 1,
+            });
+        }
+        rows.push(row);
+    }
+    let mut rows = rows.into_iter();
     Some((
         current - 1,
         Some(Table {
             column_widths: widths,
-            header: make_cells(header, 0),
-            rows: body
-                .into_iter()
-                .map(|(row, id)| make_cells(row, id))
-                .collect(),
+            header: rows.next()?,
+            rows: rows.collect(),
         }),
     ))
 }

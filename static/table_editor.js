@@ -52,7 +52,7 @@
     const cells = Array.isArray(row.cells) && row.cells.length ? row.cells.map((value) => String(value || "")) : [""];
     const sourceWidths = Array.isArray(row.widths) ? row.widths : [];
     const widths = cells.map((_cell, index) => normalizeWidth(sourceWidths[index] || 3));
-    return { cells, widths };
+    return { cells, widths, startsLayout: row.startsLayout === true };
   }
 
   function maxColumnCount() {
@@ -126,6 +126,9 @@
           }
           if (!window.confirm(`${rowIndex + 1}행을 삭제할까요?`)) {
             return;
+          }
+          if (row.startsLayout && rows[rowIndex + 1]) {
+            rows[rowIndex + 1].startsLayout = true;
           }
           rows.splice(rowIndex, 1);
           renderGrid();
@@ -289,11 +292,13 @@
     }
 
     let activeWidths = firstWidths;
+    let startsLayout = false;
     const parsedRows = [{ cells: parsed[0], widths: [...firstWidths] }];
     for (let index = 2; index < parsed.length; index += 1) {
       const widths = separatorWidths(parsed[index]);
       if (widths) {
         activeWidths = widths;
+        startsLayout = true;
         continue;
       }
 
@@ -301,7 +306,9 @@
       parsedRows.push({
         cells,
         widths: activeWidths.length === cells.length ? [...activeWidths] : defaultWidths(cells.length),
+        startsLayout,
       });
+      startsLayout = false;
     }
 
     if (!parsedRows.length || !parsedRows[0].cells.length) {
@@ -333,11 +340,12 @@
 
     let activeWidths = [...rows[0].widths];
     for (let index = 1; index < rows.length; index += 1) {
-      if (!sameWidths(activeWidths, rows[index].widths)) {
-        lines.push(separatorRow(rows[index].widths));
-        activeWidths = [...rows[index].widths];
+      const row = rows[index];
+      if (row.startsLayout || !sameWidths(activeWidths, row.widths)) {
+        lines.push(separatorRow(row.widths));
+        activeWidths = [...row.widths];
       }
-      lines.push(contentRow(rows[index].cells));
+      lines.push(contentRow(row.cells));
     }
 
     result.value = lines.join("\n");

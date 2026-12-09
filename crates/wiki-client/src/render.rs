@@ -378,71 +378,100 @@ impl<F: FnMut(&str) -> ImageState> RenderFrame<'_, F> {
             .auto_shrink([false, true])
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
+                let border =
+                    Stroke::new(1.0_f32, ui.visuals().widgets.noninteractive.bg_stroke.color);
+                let row_count = rows.len();
+                let mut column_available_at = vec![0; columns];
+                let mut pending_cells = Vec::<(usize, _, Rect, Color32)>::new();
                 for (row_index, row) in rows.into_iter().enumerate() {
-                    ui.push_id(row_index, |ui| self.table_row(ui, row, &lefts, depth + 1));
+                    ui.push_id(row_index, |ui| {
+                        let origin = ui.next_widget_position();
+                        let is_head =
+                            matches!(
+                                normalize_kind(&row.kind).as_ref(),
+                                "table_head" | "table_header"
+                            ) || row.children.iter().any(|cell| bool_attr(cell, &["head"]));
+                        let fill = if is_head {
+                            ui.visuals().faint_bg_color
+                        } else {
+                            ui.visuals().extreme_bg_color
+                        };
+                        let mut column = 0;
+                        for (index, cell) in row.children.iter().take(columns).enumerate() {
+                            while column < columns && row_index < column_available_at[column] {
+                                column += 1;
+                            }
+                            if column == columns {
+                                break;
+                            }
+                            let next = (column + cell_span(cell)).min(columns);
+                            let rowspan = int_attr(cell, &["rowspan", "row_span"])
+                                .unwrap_or(1)
+                                .clamp(1, (row_count - row_index) as i64)
+                                as usize;
+                            let last_row = row_index + rowspan - 1;
+                            column_available_at[column..next].fill(last_row + 1);
+                            let mut rect = Rect::from_min_max(
+                                pos2(origin.x + lefts[column], origin.y),
+                                pos2(origin.x + lefts[next], f32::INFINITY),
+                            );
+                            let background = ui.painter().add(egui::Shape::Noop);
+                            rect.max.y =
+                                self.table_cell(ui, cell, index, rect, depth + 1) + TABLE_PADDING;
+                            pending_cells.push((last_row, background, rect, fill));
+                            column = next;
+                        }
+                        // A spanning cell can use the height of every row it covers.
+                        let min_bottom = origin.y + self.plain.size + TABLE_PADDING * 2.0;
+                        let bottom = pending_cells
+                            .iter()
+                            .filter(|(last_row, ..)| *last_row == row_index)
+                            .map(|(_, _, rect, _)| rect.bottom())
+                            .fold(min_bottom, f32::max);
+                        pending_cells.retain_mut(|(last_row, background, rect, fill)| {
+                            if *last_row != row_index {
+                                return true;
+                            }
+                            rect.max.y = bottom;
+                            ui.painter()
+                                .set(*background, egui::Shape::rect_filled(*rect, 0, *fill));
+                            ui.painter()
+                                .rect_stroke(*rect, 0, border, StrokeKind::Inside);
+                            false
+                        });
+                        ui.advance_cursor_after_rect(Rect::from_min_max(
+                            origin,
+                            pos2(origin.x + lefts[columns], bottom),
+                        ));
+                    });
                 }
             });
     }
 
-    fn table_row(&mut self, ui: &mut Ui, row: &AstNode, lefts: &[f32], depth: usize) {
-        let origin = ui.next_widget_position();
-        let columns = lefts.len() - 1;
-        let is_head = matches!(
-            normalize_kind(&row.kind).as_ref(),
-            "table_head" | "table_header"
-        ) || row.children.iter().any(|cell| bool_attr(cell, &["head"]));
-        let fill = if is_head {
-            ui.visuals().faint_bg_color
-        } else {
-            ui.visuals().extreme_bg_color
+    fn table_cell(
+        &mut self,
+        ui: &mut Ui,
+        cell: &AstNode,
+        index: usize,
+        rect: Rect,
+        depth: usize,
+    ) -> f32 {
+        let mut max_rect = rect.shrink(TABLE_PADDING);
+        max_rect.max.x = max_rect.right().max(max_rect.left());
+        let align = match str_attr(cell, &["align"]).unwrap_or_default() {
+            "center" => Align::Center,
+            "right" => Align::Max,
+            _ => Align::Min,
         };
-        let border = Stroke::new(1.0_f32, ui.visuals().widgets.noninteractive.bg_stroke.color);
-        let mut column = 0;
-        let mut bottom = origin.y + self.plain.size + TABLE_PADDING * 2.0;
-        let mut borders = Vec::with_capacity(row.children.len().min(columns));
-        for (index, cell) in row.children.iter().take(columns).enumerate() {
-            let next = (column + cell_span(cell)).min(columns);
-            let x = origin.x + lefts[column];
-            let end = origin.x + lefts[next];
-            let max_rect = Rect::from_min_max(
-                pos2(x + TABLE_PADDING, origin.y + TABLE_PADDING),
-                pos2((end - TABLE_PADDING).max(x + TABLE_PADDING), f32::INFINITY),
-            );
-            let background = ui.painter().add(egui::Shape::Noop);
-            let align = match str_attr(cell, &["align"]).unwrap_or_default() {
-                "center" => Align::Center,
-                "right" => Align::Max,
-                _ => Align::Min,
-            };
-            let mut cell_ui = ui.new_child(
-                UiBuilder::new()
-                    .id_salt(index)
-                    .max_rect(max_rect)
-                    .layout(Layout::top_down(align)),
-            );
-            cell_ui.set_clip_rect(ui.clip_rect().intersect(Rect::from_min_max(
-                pos2(x, origin.y),
-                pos2(end, f32::INFINITY),
-            )));
-            self.inline_flow(&mut cell_ui, &cell.children, &cell.text, align, depth);
-            bottom = bottom.max(cell_ui.min_rect().bottom() + TABLE_PADDING);
-            borders.push((background, x, end));
-            column = next;
-            if column == columns {
-                break;
-            }
-        }
-        for (index, x, end) in borders {
-            let rect = Rect::from_min_max(pos2(x, origin.y), pos2(end, bottom));
-            ui.painter()
-                .set(index, egui::Shape::rect_filled(rect, 0, fill));
-            ui.painter()
-                .rect_stroke(rect, 0, border, StrokeKind::Inside);
-        }
-        ui.advance_cursor_after_rect(Rect::from_min_max(
-            origin,
-            pos2(origin.x + lefts[columns], bottom),
-        ));
+        let mut cell_ui = ui.new_child(
+            UiBuilder::new()
+                .id_salt(index)
+                .max_rect(max_rect)
+                .layout(Layout::top_down(align)),
+        );
+        cell_ui.set_clip_rect(ui.clip_rect().intersect(rect));
+        self.inline_flow(&mut cell_ui, &cell.children, &cell.text, align, depth);
+        cell_ui.min_rect().bottom()
     }
 
     fn toc(&mut self, ui: &mut Ui, node: &AstNode) {
@@ -1282,6 +1311,62 @@ mod tests {
         assert!((fractions[1] - 2.0 / 3.0).abs() < 0.00001);
         assert_eq!(str_attr(&rows[1].children[0], &["align"]), Some("center"));
         assert_eq!(str_attr(&rows[1].children[1], &["align"]), Some("right"));
+    }
+
+    #[test]
+    fn row_spanning_cell_keeps_its_columns_and_has_one_border() {
+        let nodes: Vec<AstNode> = serde_json::from_value(serde_json::json!([{
+            "type": "table",
+            "attrs": {"column_widths": [1, 2, 3]},
+            "children": [
+                {"type":"table_head", "children":[
+                    {"type":"table_cell", "text":"Merged", "attrs":{"colspan":2, "rowspan":3}},
+                    {"type":"table_cell", "text":"Right A"}
+                ]},
+                {"type":"table_row", "children":[{"type":"table_cell", "text":"Right B"}]},
+                {"type":"table_row", "children":[{"type":"table_cell", "text":"Right C"}]},
+                {"type":"table_row", "children":[
+                    {"type":"table_cell", "text":"New", "attrs":{"colspan":2}},
+                    {"type":"table_cell", "text":"Right D"}
+                ]}
+            ]
+        }]))
+        .unwrap();
+        let ctx = egui::Context::default();
+        let mut renderer = NativeRenderer::default();
+        let output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(640.0, 320.0))),
+                ..Default::default()
+            },
+            |ui| {
+                renderer.show(ui, &nodes, |_| ImageState::Failed);
+            },
+        );
+        let position = |label| {
+            output
+                .shapes
+                .iter()
+                .find_map(|shape| text_position(&shape.shape, label))
+                .unwrap()
+        };
+        let merged = position("Merged");
+        let right = ["Right A", "Right B", "Right C", "Right D"].map(position);
+        let new = position("New");
+        assert!(
+            right
+                .windows(2)
+                .all(|pair| { (pair[0].x - pair[1].x).abs() < 4.0 && pair[0].y < pair[1].y }),
+            "{right:?}"
+        );
+        assert!(new.x < right[3].x && (new.y - right[3].y).abs() < 1.0);
+        assert!(output.shapes.iter().any(|shape| {
+            matches!(&shape.shape, egui::Shape::Rect(rect) if rect.stroke.width > 0.0
+                && rect.rect.contains(merged)
+                && rect.rect.contains(pos2(merged.x, right[2].y))
+                && rect.rect.right() < right[2].x
+                && rect.rect.bottom() < new.y)
+        }));
     }
 
     #[test]

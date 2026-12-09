@@ -271,7 +271,18 @@ impl Renderer {
                         html.push_str("</colgroup>\n");
                     }
                 }
-                self.wrapped("", node, "</table>\n", html);
+                if let [head, body] = node.children.as_slice()
+                    && head.kind == K::TableHead
+                    && body.kind == K::TableBody
+                    && head.children.iter().any(|cell| cell.usize("rowspan") > 1)
+                {
+                    // A spanning header and its body rows must share an HTML row group.
+                    self.wrapped("<tbody>\n<tr>\n", head, "</tr>\n", html);
+                    self.wrapped("", body, "</tbody>\n", html);
+                    html.push_str("</table>\n");
+                } else {
+                    self.wrapped("", node, "</table>\n", html);
+                }
             }
             K::TableHead => self.wrapped("<thead>\n<tr>\n", node, "</tr>\n</thead>\n", html),
             K::TableBody => self.wrapped("<tbody>\n", node, "</tbody>\n", html),
@@ -280,12 +291,16 @@ impl Renderer {
                 let tag = if node.boolean("head") { "th" } else { "td" };
                 let align = node.string("align");
                 let colspan = node.usize("colspan");
+                let rowspan = node.usize("rowspan");
                 write!(html, "  <{tag}").unwrap();
                 if !align.is_empty() {
                     write!(html, " style=\"text-align:{align}\"").unwrap();
                 }
                 if colspan > 1 {
                     write!(html, " colspan=\"{colspan}\"").unwrap();
+                }
+                if rowspan > 1 {
+                    write!(html, " rowspan=\"{rowspan}\"").unwrap();
                 }
                 html.push('>');
                 self.nodes(&node.children, html);

@@ -495,6 +495,9 @@ impl<'a> DocumentParser<'a> {
                     if cell.colspan > 1 {
                         node.set("colspan", cell.colspan);
                     }
+                    if cell.rowspan > 1 {
+                        node.set("rowspan", cell.rowspan);
+                    }
                     node
                 })
                 .collect()

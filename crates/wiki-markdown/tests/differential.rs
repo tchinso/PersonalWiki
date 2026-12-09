@@ -133,6 +133,55 @@ fn reference_html_and_native_ast() {
 }
 
 #[test]
+fn table_cells_span_consecutive_rows_within_their_column_layout() {
+    let source = "\
+| = |
+| --- |
+| Intro |
+| --- | --- | --- |
+| A | **Shared** | One |
+| B |=| Two |
+| C | = | Three |
+| --- | --- | --- |
+| \\= | = | == |
+| --- | --- |
+| = | Right |
+";
+    let ast = render_ast(source, &context());
+    let table = &ast[0];
+    let rows = &table.children[1].children;
+    let shared = &rows[1].children[1];
+    assert_eq!(shared.attrs["rowspan"], 3);
+    assert_eq!(shared.attrs["colspan"], 2);
+    assert_eq!(rows[2].children.len(), 2);
+    assert_eq!(rows[3].children.len(), 2);
+    assert_eq!(rows[4].children.len(), 3);
+    assert_eq!(rows[5].children.len(), 2);
+
+    let html = render_html(source, &context());
+    assert!(html.contains("<th colspan=\"4\">=</th>"), "{html}");
+    assert!(html.contains("<td colspan=\"2\" rowspan=\"3\"><strong>Shared</strong></td>"));
+    assert!(html.contains("<td>B</td>\n  <td>Two</td>"));
+    assert!(html.contains("<td>C</td>\n  <td>Three</td>"));
+    assert!(html.contains("<td>=</td>\n  <td colspan=\"2\">=</td>\n  <td>==</td>"));
+    assert_eq!(html.matches("rowspan=").count(), 1);
+}
+
+#[test]
+fn spanning_header_cells_share_an_html_row_group_with_the_body() {
+    let source = "| Label | Value |\n| --- | --- |\n|=|=|\n| Next | Row |\n";
+    let ast = render_ast(source, &context());
+    let table = &ast[0];
+    assert_eq!(table.children[0].children[0].attrs["rowspan"], 2);
+    assert!(table.children[1].children[0].children.is_empty());
+    assert_eq!(
+        render_html(source, &context()),
+        "<table>\n<tbody>\n<tr>\n  <th rowspan=\"2\">Label</th>\n  <th rowspan=\"2\">Value</th>\n\
+         </tr>\n<tr>\n</tr>\n<tr>\n  <td>Next</td>\n  <td>Row</td>\n</tr>\n</tbody>\n</table>\n"
+    );
+}
+
+#[test]
 fn browser_and_native_url_restrictions() {
     let source = concat!(
         "[js](javascript:alert%281%29) [settings](ms-settings:display) ",
