@@ -853,6 +853,34 @@ textarea {
   padding: 0 4px;
 }
 
+.markdown-body .wiki-chart {
+  margin: 16px 0;
+  max-width: 100%;
+  overflow-x: auto;
+  background: var(--canvas);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-lg);
+}
+
+.markdown-body .wiki-chart svg {
+  display: block;
+  max-width: none;
+  height: auto;
+}
+
+.markdown-body .wiki-chart text {
+  font-family: inherit;
+}
+
+.markdown-body .wiki-chart-error {
+  margin: 16px 0 8px;
+  padding: 10px 14px;
+  border: 1px solid var(--warning);
+  border-left-width: 5px;
+  border-radius: var(--radius-md);
+  background: var(--surface-soft);
+  color: var(--body-strong);
+}
 .markdown-body .spoiler {
   background: var(--primary);
   color: var(--primary);

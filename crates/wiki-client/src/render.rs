@@ -276,8 +276,27 @@ impl<F: FnMut(&str) -> ImageState> RenderFrame<'_, F> {
 
     fn code(&mut self, ui: &mut Ui, node: &AstNode) {
         let text = plain_text(node);
+        let style = str_attr(node, &["style"]).unwrap_or("");
+        let info = str_attr(node, &["info"]).unwrap_or("");
+        if let Some(result) = wiki_markdown::chart::parse_fence(style, info, &text) {
+            match result {
+                Ok(chart) => {
+                    self.chart(ui, &chart);
+                    return;
+                }
+                Err(error) => {
+                    ui.add(egui::Label::new(format!("차트를 표시할 수 없습니다. {error}")).wrap());
+                    self.code_panel(ui, &text);
+                    return;
+                }
+            }
+        }
+        self.code_panel(ui, &text);
+    }
+
+    fn code_panel(&mut self, ui: &mut Ui, text: &str) {
         let dark = Color32::from_rgb(34, 39, 43);
-        let code = RichText::new(text.into_owned())
+        let code = RichText::new(text)
             .monospace()
             .color(Color32::from_gray(245));
         Frame::new()
@@ -290,6 +309,165 @@ impl<F: FnMut(&str) -> ImageState> RenderFrame<'_, F> {
                     ui.add(egui::Label::new(code).extend().selectable(true));
                 });
             });
+    }
+
+    /// Paints a shared chart layout with the document's body font. The chart
+    /// is clipped to its allocated rectangle and scrolls locally only when it
+    /// exceeds the available width or the 560-point height cap.
+    fn chart(&mut self, ui: &mut Ui, chart: &wiki_markdown::chart::Chart) {
+        use wiki_markdown::chart::{MEASURE_EM, Primitive, TextAlign};
+        const MAX_HEIGHT: f32 = 560.0;
+
+        let family = self.plain.family.clone();
+        let measure_font = FontId::new(MEASURE_EM, family.clone());
+        let measure_painter = ui.painter().clone();
+        let layout = wiki_markdown::chart::layout_chart(chart, |text| {
+            measure_painter
+                .layout_no_wrap(text.to_owned(), measure_font.clone(), Color32::WHITE)
+                .size()
+                .x
+        });
+        if layout.width <= 0.0 || layout.height <= 0.0 {
+            return;
+        }
+        let wider = layout.width > ui.available_width();
+        let taller = layout.height > MAX_HEIGHT;
+        let paint = |ui: &mut Ui| {
+            let (rect, _response) =
+                ui.allocate_exact_size(egui::vec2(layout.width, layout.height), Sense::hover());
+            let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
+            for primitive in &layout.primitives {
+                match primitive {
+                    Primitive::Rect {
+                        x,
+                        y,
+                        width,
+                        height,
+                        radius,
+                        fill,
+                        stroke,
+                    } => {
+                        let rect = Rect::from_min_size(
+                            rect.min + egui::vec2(*x, *y),
+                            egui::vec2(*width, *height),
+                        );
+                        painter.rect(
+                            rect,
+                            *radius,
+                            fill.map_or(Color32::TRANSPARENT, rgb),
+                            stroke.map_or(Stroke::NONE, |stroke| {
+                                Stroke::new(stroke.width, rgb(stroke.color))
+                            }),
+                            StrokeKind::Inside,
+                        );
+                    }
+                    Primitive::Circle {
+                        center,
+                        radius,
+                        fill,
+                        stroke,
+                    } => {
+                        let center = rect.min + egui::vec2(center.x, center.y);
+                        painter.circle(
+                            center,
+                            *radius,
+                            fill.map_or(Color32::TRANSPARENT, rgb),
+                            stroke.map_or(Stroke::NONE, |stroke| {
+                                Stroke::new(stroke.width, rgb(stroke.color))
+                            }),
+                        );
+                    }
+                    Primitive::Polyline { points, stroke } => {
+                        let points: Vec<_> = points
+                            .iter()
+                            .map(|point| rect.min + egui::vec2(point.x, point.y))
+                            .collect();
+                        painter.line(points, Stroke::new(stroke.width, rgb(stroke.color)));
+                    }
+                    Primitive::Polygon { points, fill } => {
+                        let points: Vec<_> = points
+                            .iter()
+                            .map(|point| rect.min + egui::vec2(point.x, point.y))
+                            .collect();
+                        painter.add(egui::Shape::convex_polygon(
+                            points,
+                            rgb(*fill),
+                            Stroke::NONE,
+                        ));
+                    }
+                    Primitive::Sector {
+                        center,
+                        radius,
+                        start_angle,
+                        end_angle,
+                        fill,
+                        stroke,
+                    } => {
+                        let center = rect.min + egui::vec2(center.x, center.y);
+                        let span = end_angle - start_angle;
+                        let segments = ((span * radius / 5.0).ceil() as usize).clamp(1, 128);
+                        let mut mesh = egui::Mesh::default();
+                        let mut outline = Vec::with_capacity(segments + 2);
+                        let color = rgb(*fill);
+                        mesh.colored_vertex(center, color);
+                        outline.push(center);
+                        for index in 0..=segments {
+                            let angle = start_angle + span * index as f32 / segments as f32;
+                            let point =
+                                center + egui::vec2(radius * angle.cos(), radius * angle.sin());
+                            mesh.colored_vertex(point, color);
+                            outline.push(point);
+                            if index > 0 {
+                                mesh.add_triangle(0, index as u32, index as u32 + 1);
+                            }
+                        }
+                        painter.add(egui::Shape::mesh(mesh));
+                        if let Some(stroke) = stroke {
+                            outline.push(center);
+                            painter.line(outline, Stroke::new(stroke.width, rgb(stroke.color)));
+                        }
+                    }
+                    Primitive::Text {
+                        x,
+                        y,
+                        text,
+                        size,
+                        color,
+                        align,
+                    } => {
+                        let anchor = match align {
+                            TextAlign::Left => egui::Align2::LEFT_CENTER,
+                            TextAlign::Center => egui::Align2::CENTER_CENTER,
+                            TextAlign::Right => egui::Align2::RIGHT_CENTER,
+                        };
+                        painter.text(
+                            rect.min + egui::vec2(*x, *y),
+                            anchor,
+                            text,
+                            FontId::new(*size, family.clone()),
+                            rgb(*color),
+                        );
+                    }
+                }
+            }
+        };
+        if wider && taller {
+            egui::ScrollArea::both()
+                .max_height(MAX_HEIGHT)
+                .auto_shrink([false, true])
+                .show(ui, paint);
+        } else if wider {
+            egui::ScrollArea::horizontal()
+                .auto_shrink([false, true])
+                .show(ui, paint);
+        } else if taller {
+            egui::ScrollArea::vertical()
+                .max_height(MAX_HEIGHT)
+                .auto_shrink([false, true])
+                .show(ui, paint);
+        } else {
+            paint(ui);
+        }
     }
 
     fn list(&mut self, ui: &mut Ui, node: &AstNode, depth: usize) {
@@ -1029,6 +1207,10 @@ fn bool_attr(node: &AstNode, aliases: &[&str]) -> bool {
         .unwrap_or(false)
 }
 
+fn rgb(color: wiki_markdown::chart::Rgb) -> Color32 {
+    Color32::from_rgb(color.r, color.g, color.b)
+}
+
 fn plain_text(node: &AstNode) -> Cow<'_, str> {
     fn append(output: &mut String, nodes: &[AstNode], depth: usize) {
         for node in nodes {
@@ -1531,6 +1713,267 @@ mod tests {
         );
         assert!(positions[1] - positions[0] < 65.0, "{positions:?}");
         assert!(positions[5] - positions[0] < 250.0, "{positions:?}");
+    }
+
+    fn chart_nodes(markdown: &str) -> Vec<AstNode> {
+        let context = wiki_markdown::RenderContext {
+            resolve_doc_reference: &|_| None,
+            read_document: &|_| None,
+            list_tag_documents: &|_| Vec::new(),
+        };
+        let ast = wiki_markdown::render_ast(markdown, &context);
+        serde_json::from_value(serde_json::to_value(ast).unwrap()).unwrap()
+    }
+
+    fn chart_output(
+        ui_context: &egui::Context,
+        renderer: &mut NativeRenderer,
+        nodes: &[AstNode],
+        size: Vec2,
+    ) -> egui::FullOutput {
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), size)),
+            ..Default::default()
+        };
+        ui_context.run_ui(input, |ui| {
+            egui::ScrollArea::vertical()
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    renderer.show(ui, nodes, |_| ImageState::Failed);
+                });
+        })
+    }
+
+    fn collect_shapes<'a>(shape: &'a egui::Shape, output: &mut Vec<&'a egui::Shape>) {
+        match shape {
+            egui::Shape::Vec(shapes) => {
+                for shape in shapes {
+                    collect_shapes(shape, output);
+                }
+            }
+            _ => output.push(shape),
+        }
+    }
+
+    fn chart_shape_text<'a>(shape: &'a egui::Shape, target: &str) -> Option<&'a egui::Shape> {
+        match shape {
+            egui::Shape::Text(text) if text.galley.text() == target => Some(shape),
+            egui::Shape::Vec(shapes) => shapes
+                .iter()
+                .find_map(|shape| chart_shape_text(shape, target)),
+            _ => None,
+        }
+    }
+
+    fn chart_color(value: wiki_markdown::chart::Rgb) -> Color32 {
+        Color32::from_rgb(value.r, value.g, value.b)
+    }
+
+    #[test]
+    fn renders_shared_chart_fences_with_native_primitives() {
+        let markdown = "Before\n\n```flow\n시작 -> 요청 받기\n요청 받기 --성공--> 완료\n요청 받기 --실패--> 재시도\n```\n\n```pie\nS&P500, 60\nCSI300, 20\nNifty50, 20\n```\n\n```xy\n월, l:게시물, 좋아요\n1월, 120, 300\n2월, 150, 420\n```\n\nAfter\n";
+        let nodes = chart_nodes(&markdown.replace("```", "```"));
+        let context = egui::Context::default();
+        let mut renderer = NativeRenderer::default();
+        let output = chart_output(&context, &mut renderer, &nodes, vec2(900.0, 1400.0));
+        let mut shapes = Vec::new();
+        for clipped in &output.shapes {
+            collect_shapes(&clipped.shape, &mut shapes);
+        }
+        for label in [
+            "Before",
+            "시작",
+            "요청 받기",
+            "완료",
+            "재시도",
+            "성공",
+            "실패",
+            "S&P500 60 (60%)",
+            "CSI300 20 (20%)",
+            "Nifty50 20 (20%)",
+            "게시물",
+            "좋아요",
+            "월",
+            "1월",
+            "2월",
+            "After",
+        ] {
+            assert!(
+                shapes
+                    .iter()
+                    .any(|shape| chart_shape_text(shape, label).is_some()),
+                "{label} should be painted: {markdown}"
+            );
+        }
+        assert!(
+            !shapes
+                .iter()
+                .any(|shape| chart_shape_text(shape, "l:게시물").is_some()),
+            "the line prefix must not be shown in the legend"
+        );
+
+        let mut rects = Vec::new();
+        let mut circles = Vec::new();
+        let mut meshes = 0usize;
+        let mut line_paths: Vec<&egui::epaint::PathShape> = Vec::new();
+        for shape in &shapes {
+            match shape {
+                egui::Shape::Rect(rect) => rects.push(rect),
+                egui::Shape::Circle(circle) => circles.push(circle),
+                egui::Shape::Mesh(_) => meshes += 1,
+                egui::Shape::Path(path) => line_paths.push(path),
+                _ => {}
+            }
+        }
+        let bar_color = Color32::from_rgb(0xC2, 0x41, 0x0C);
+        let line_color = Color32::from_rgb(0x00, 0x6D, 0x77);
+        let bars: Vec<_> = rects
+            .iter()
+            .filter(|rect| {
+                (rect.rect.width() - 16.0).abs() < 0.01
+                    && rect.rect.height() > 1.0
+                    && rect.fill == bar_color
+            })
+            .collect();
+        assert_eq!(bars.len(), 2, "two bar data rectangles");
+        let data_markers: Vec<_> = circles
+            .iter()
+            .filter(|circle| (circle.radius - 3.0).abs() < 0.01 && circle.fill == line_color)
+            .collect();
+        assert_eq!(data_markers.len(), 2, "two line data markers");
+        let solid = egui::epaint::ColorMode::Solid(line_color);
+        let data_line = line_paths.iter().any(|path| {
+            path.points.len() == 2 && path.stroke.color == solid && path.stroke.width == 2.0
+        });
+        assert!(data_line, "a line-series path joins the two data markers");
+        assert!(
+            meshes >= 2,
+            "the two majority pie sectors are filled meshes"
+        );
+        assert!(
+            !shapes.iter().any(|shape| match shape {
+                egui::Shape::Text(text) => text.galley.text().contains("l:게시물"),
+                _ => false,
+            }),
+            "no prefix in any text"
+        );
+    }
+
+    #[test]
+    fn chart_errors_keep_source_and_following_paragraph() {
+        let markdown = "```flow\nA -> B -> C\n```\n\nParagraph after error\n";
+        let nodes = chart_nodes(markdown);
+        let context = egui::Context::default();
+        let mut renderer = NativeRenderer::default();
+        let output = chart_output(&context, &mut renderer, &nodes, vec2(840.0, 700.0));
+        let mut shapes = Vec::new();
+        for clipped in &output.shapes {
+            collect_shapes(&clipped.shape, &mut shapes);
+        }
+        assert!(shapes.iter().any(|shape| matches!(
+            shape,
+            egui::Shape::Text(text) if text.galley.text().contains("차트를 표시할 수 없습니다.")
+                && text.galley.text().contains("1번째 줄")
+        )));
+        assert!(shapes.iter().any(|shape| matches!(
+            shape,
+            egui::Shape::Text(text) if text.galley.text().contains("A -> B -> C")
+        )));
+        let after = shapes
+            .iter()
+            .find_map(|shape| chart_shape_text(shape, "Paragraph after error"))
+            .unwrap();
+        assert!(matches!(after, egui::Shape::Text(_)));
+    }
+
+    #[test]
+    fn narrow_viewport_clips_charts_and_lays_out_following_paragraphs() {
+        let markdown = "```flow\n시작 -> 아주 긴 이름을 가진 요청 처리 노드\n아주 긴 이름을 가진 요청 처리 노드 --성공--> 완료\n```\n\nMarker\n";
+        let nodes = chart_nodes(markdown);
+        let context = egui::Context::default();
+        let mut renderer = NativeRenderer::default();
+        let viewport = vec2(260.0, 600.0);
+        let output = chart_output(&context, &mut renderer, &nodes, viewport);
+        let mut shapes = Vec::new();
+        for clipped in &output.shapes {
+            collect_shapes(&clipped.shape, &mut shapes);
+        }
+        let marker = shapes
+            .iter()
+            .find_map(|shape| chart_shape_text(shape, "Marker"))
+            .unwrap();
+        let egui::Shape::Text(marker) = marker else {
+            panic!()
+        };
+        let node_bottom = shapes
+            .iter()
+            .filter_map(|shape| match shape {
+                egui::Shape::Rect(rect) if rect.fill == Color32::from_rgb(0xFF, 0xFA, 0xF0) => {
+                    Some(rect.rect.bottom())
+                }
+                _ => None,
+            })
+            .fold(0.0_f32, f32::max);
+        assert!(
+            marker.pos.y > node_bottom,
+            "the following paragraph starts below the chart nodes ({node_bottom})"
+        );
+        // Chart primitives wider than the viewport are clipped by the chart's
+        // own scroll viewport instead of painting over later content.
+        let mut clipped_node = false;
+        for primitive in &output.shapes {
+            let mut inner = Vec::new();
+            collect_shapes(&primitive.shape, &mut inner);
+            for shape in inner {
+                if let egui::Shape::Rect(rect) = shape {
+                    if rect.fill == Color32::from_rgb(0xFF, 0xFA, 0xF0) && rect.rect.height() > 30.0
+                    {
+                        clipped_node = true;
+                        assert!(
+                            primitive.clip_rect.right() <= viewport.x + 0.5,
+                            "node shape must be clipped to the chart viewport"
+                        );
+                    }
+                }
+            }
+        }
+        assert!(clipped_node, "the flow test must contain a clipped node");
+    }
+
+    #[test]
+    fn tall_chart_fits_the_reader_with_its_own_scroll_area() {
+        let mut xy = String::from("x, a\n");
+        for row in 0..64 {
+            xy.push_str(&format!("row-{row}, {}\n", row + 1));
+        }
+        let nodes = chart_nodes(&format!("```xy\n{xy}```\n\nMarker\n"));
+        let context = egui::Context::default();
+        let mut renderer = NativeRenderer::default();
+        let viewport = vec2(840.0, 620.0);
+        let first = chart_output(&context, &mut renderer, &nodes, viewport);
+        let mut heights = Vec::new();
+        for _ in 0..2 {
+            let output = chart_output(&context, &mut renderer, &nodes, viewport);
+            let mut marker_y = 0.0;
+            let mut collect = |shape: &egui::Shape| {
+                if let egui::Shape::Text(text) = shape {
+                    if text.galley.text() == "Marker" {
+                        marker_y = text.pos.y + text.galley.size().y;
+                    }
+                }
+            };
+            let mut inner = Vec::new();
+            for clipped in &output.shapes {
+                collect_shapes(&clipped.shape, &mut inner);
+            }
+            for shape in inner {
+                collect(shape);
+            }
+            heights.push(marker_y);
+        }
+        assert!(heights[0] > 0.0 && heights[0] <= 700.0, "{heights:?}");
+        assert!((heights[0] - heights[1]).abs() < 1.0, "{heights:?}");
+        let _ = first;
     }
 
     #[test]

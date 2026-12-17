@@ -4509,6 +4509,7 @@ dependencies = [
  "ureq",
  "url",
  "webp",
+ "wiki-markdown",
 ]
 
 [[package]]

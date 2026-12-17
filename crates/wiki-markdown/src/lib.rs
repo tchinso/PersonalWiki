@@ -5,6 +5,7 @@ use regex::Regex;
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
+pub mod chart;
 mod html;
 mod parser;
 mod syntax;

@@ -27,6 +27,7 @@ tempfile.workspace = true
 ureq = { version = "3", default-features = false, features = ["json", "native-tls-no-default", "gzip"] }
 url = "2"
 webp = { version = "0.3", default-features = false }
+wiki-markdown.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 clipboard-win = "5.5"

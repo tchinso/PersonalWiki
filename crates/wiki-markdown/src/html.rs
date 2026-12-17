@@ -87,15 +87,22 @@ impl Renderer {
                 html.push_str("</code>");
             }
             K::BlockCode => {
-                html.push_str("<pre><code");
-                if let Some(language) = node.string("info").split_whitespace().next() {
-                    html.push_str(" class=\"language-");
-                    entity_text(html, language);
-                    html.push('"');
+                if let Some(result) =
+                    crate::chart::parse_fence(node.string("style"), node.string("info"), &node.text)
+                {
+                    match result {
+                        Ok(chart) => render_chart_svg(&chart, html),
+                        Err(error) => {
+                            html.push_str("<div class=\"wiki-chart-error\" role=\"note\">");
+                            escaped(html, "차트를 표시할 수 없습니다. ", false);
+                            escaped(html, &error.to_string(), false);
+                            html.push_str("</div>\n");
+                            code_block(node, html);
+                        }
+                    }
+                } else {
+                    code_block(node, html);
                 }
-                html.push('>');
-                escaped(html, &node.text, false);
-                html.push_str("</code></pre>\n");
             }
             K::Heading => {
                 let level = node.usize("level");
@@ -364,6 +371,262 @@ impl Renderer {
         }
         html.push_str("</ol></nav>");
     }
+}
+
+fn code_block(node: &AstNode, html: &mut String) {
+    html.push_str("<pre><code");
+    if let Some(language) = node.string("info").split_whitespace().next() {
+        html.push_str(" class=\"language-");
+        entity_text(html, language);
+        html.push('"');
+    }
+    html.push('>');
+    escaped(html, &node.text, false);
+    html.push_str("</code></pre>\n");
+}
+
+/// Estimate text width for SVG layout without a browser measurement engine.
+/// `chart::MEASURE_EM` is the font size for which this width is reported.
+fn chart_text_width(text: &str) -> f32 {
+    let width: f32 = text
+        .chars()
+        .map(|c| match c {
+            ' ' => 0.5,
+            '\t' => 2.0,
+            '\x00'..='\x7f' => 1.0,
+            _ => 1.2,
+        })
+        .sum();
+    width * crate::chart::MEASURE_EM
+}
+
+fn svg_number(value: f32) -> String {
+    let rounded = (value * 100.0).round() / 100.0;
+    let mut text = format!("{rounded:.2}");
+    if text.contains('.') {
+        while text.ends_with('0') {
+            text.pop();
+        }
+        if text.ends_with('.') {
+            text.pop();
+        }
+    }
+    if text == "-0" { "0".to_owned() } else { text }
+}
+
+fn render_chart_svg(chart: &crate::chart::Chart, html: &mut String) {
+    use crate::chart::{Primitive, TextAlign};
+    let layout = crate::chart::layout_chart(chart, chart_text_width);
+    let style = chart.style();
+    write!(html, "<figure class=\"wiki-chart wiki-chart--{style}\">").unwrap();
+    write!(
+        html,
+        "<svg viewBox=\"0 0 {} {}\" width=\"{}\" height=\"{}\" role=\"img\" xmlns=\"http://www.w3.org/2000/svg\">",
+        svg_number(layout.width),
+        svg_number(layout.height),
+        svg_number(layout.width),
+        svg_number(layout.height),
+    )
+    .unwrap();
+    html.push_str("<title>");
+    escaped(html, chart.title(), false);
+    html.push_str("</title>");
+    for primitive in &layout.primitives {
+        match primitive {
+            Primitive::Rect {
+                x,
+                y,
+                width,
+                height,
+                radius,
+                fill,
+                stroke,
+            } => {
+                write!(
+                    html,
+                    "<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\"",
+                    svg_number(*x),
+                    svg_number(*y),
+                    svg_number(*width),
+                    svg_number(*height)
+                )
+                .unwrap();
+                if *radius > 0.0 {
+                    write!(html, " rx=\"{}\"", svg_number(*radius)).unwrap();
+                }
+                if let Some(fill) = fill {
+                    write!(html, " fill=\"{}\"", fill.hex()).unwrap();
+                } else {
+                    html.push_str(" fill=\"none\"");
+                }
+                if let Some(stroke) = stroke {
+                    write!(
+                        html,
+                        " stroke=\"{}\" stroke-width=\"{}\"",
+                        stroke.color.hex(),
+                        svg_number(stroke.width)
+                    )
+                    .unwrap();
+                }
+                html.push_str("/>");
+            }
+            Primitive::Circle {
+                center,
+                radius,
+                fill,
+                stroke,
+            } => {
+                write!(
+                    html,
+                    "<circle cx=\"{}\" cy=\"{}\" r=\"{}\"",
+                    svg_number(center.x),
+                    svg_number(center.y),
+                    svg_number(*radius)
+                )
+                .unwrap();
+                if let Some(fill) = fill {
+                    write!(html, " fill=\"{}\"", fill.hex()).unwrap();
+                } else {
+                    html.push_str(" fill=\"none\"");
+                }
+                if let Some(stroke) = stroke {
+                    write!(
+                        html,
+                        " stroke=\"{}\" stroke-width=\"{}\"",
+                        stroke.color.hex(),
+                        svg_number(stroke.width)
+                    )
+                    .unwrap();
+                }
+                html.push_str("/>");
+            }
+            Primitive::Polyline { points, stroke } => {
+                write!(
+                    html,
+                    "<polyline fill=\"none\" stroke=\"{}\" stroke-width=\"{}\" stroke-linejoin=\"round\" points=\"",
+                    stroke.color.hex(),
+                    svg_number(stroke.width)
+                )
+                .unwrap();
+                for (index, point) in points.iter().enumerate() {
+                    if index > 0 {
+                        html.push(' ');
+                    }
+                    write!(html, "{},{}", svg_number(point.x), svg_number(point.y)).unwrap();
+                }
+                html.push_str("\"/>");
+            }
+            Primitive::Polygon { points, fill } => {
+                write!(html, "<polygon fill=\"{}\" points=\"", fill.hex()).unwrap();
+                for (index, point) in points.iter().enumerate() {
+                    if index > 0 {
+                        html.push(' ');
+                    }
+                    write!(html, "{},{}", svg_number(point.x), svg_number(point.y)).unwrap();
+                }
+                html.push_str("\"/>");
+            }
+            Primitive::Sector {
+                center,
+                radius,
+                start_angle,
+                end_angle,
+                fill,
+                stroke,
+            } => {
+                let span = end_angle - start_angle;
+                let (x1, y1) = (
+                    center.x + radius * start_angle.cos(),
+                    center.y + radius * start_angle.sin(),
+                );
+                let (x2, y2) = (
+                    center.x + radius * end_angle.cos(),
+                    center.y + radius * end_angle.sin(),
+                );
+                write!(
+                    html,
+                    "<path fill=\"{}\" d=\"M {} {} L {} {}",
+                    fill.hex(),
+                    svg_number(center.x),
+                    svg_number(center.y),
+                    svg_number(x1),
+                    svg_number(y1)
+                )
+                .unwrap();
+                if span > std::f32::consts::PI {
+                    // A single SVG arc would have to use its large-arc flag.
+                    // Draw two arcs through the midpoint instead: this stays
+                    // filled even when coordinates round start and end equal.
+                    let middle = (start_angle + end_angle) * 0.5;
+                    let (xm, ym) = (
+                        center.x + radius * middle.cos(),
+                        center.y + radius * middle.sin(),
+                    );
+                    write!(
+                        html,
+                        " A {} {} 0 0 1 {} {} A {} {} 0 0 1 {} {}",
+                        svg_number(*radius),
+                        svg_number(*radius),
+                        svg_number(xm),
+                        svg_number(ym),
+                        svg_number(*radius),
+                        svg_number(*radius),
+                        svg_number(x2),
+                        svg_number(y2),
+                    )
+                    .unwrap();
+                } else {
+                    write!(
+                        html,
+                        " A {} {} 0 0 1 {} {}",
+                        svg_number(*radius),
+                        svg_number(*radius),
+                        svg_number(x2),
+                        svg_number(y2),
+                    )
+                    .unwrap();
+                }
+                html.push_str(" Z\"");
+                if let Some(stroke) = stroke {
+                    write!(
+                        html,
+                        " stroke=\"{}\" stroke-width=\"{}\"",
+                        stroke.color.hex(),
+                        svg_number(stroke.width)
+                    )
+                    .unwrap();
+                }
+                html.push_str("/>");
+            }
+            Primitive::Text {
+                x,
+                y,
+                text,
+                size,
+                color,
+                align,
+            } => {
+                let anchor = match align {
+                    TextAlign::Left => "start",
+                    TextAlign::Center => "middle",
+                    TextAlign::Right => "end",
+                };
+                write!(
+                    html,
+                    "<text x=\"{}\" y=\"{}\" font-size=\"{}\" fill=\"{}\" text-anchor=\"{}\" dominant-baseline=\"central\">",
+                    svg_number(*x),
+                    svg_number(*y),
+                    svg_number(*size),
+                    color.hex(),
+                    anchor
+                )
+                .unwrap();
+                escaped(html, text, false);
+                html.push_str("</text>");
+            }
+        }
+    }
+    html.push_str("</svg></figure>\n");
 }
 
 static HTML_TAGS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<!--[^>]*-->|<[^>]+>").unwrap());

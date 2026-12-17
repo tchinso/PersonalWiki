@@ -9,6 +9,7 @@ wiki_token.db
 /tests/*
 !/tests/backend_harness.py
 !/tests/backend_differential.py
+!/tests/chart_package.py
 !/tests/reference/
 !/tests/reference/**
 !/tests/test_korean_suffix_stopwords.py
