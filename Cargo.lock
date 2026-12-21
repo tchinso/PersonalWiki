@@ -4567,6 +4567,7 @@ dependencies = [
  "tower",
  "tower-http",
  "unicode-normalization",
+ "webbrowser",
  "wiki-language",
  "wiki-markdown",
  "wiki-storage",

@@ -839,6 +839,51 @@ textarea {
   overflow-x: auto;
 }
 
+.markdown-body .code-block {
+  position: relative;
+}
+
+.markdown-body .code-block > pre {
+  margin: 0;
+  padding-top: 44px;
+}
+
+.markdown-body .code-copy {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 1;
+  min-height: 0;
+  padding: 5px 10px;
+  border: 1px solid var(--surface-dark-elevated);
+  border-radius: var(--radius-xs);
+  background: var(--surface-dark-elevated);
+  color: var(--on-dark-soft);
+  font-size: 0.8rem;
+  font-weight: 600;
+  line-height: 1.2;
+}
+
+.markdown-body .code-copy:hover {
+  background: var(--surface-dark-elevated);
+  color: var(--on-dark);
+}
+
+.markdown-body .code-copy:focus-visible {
+  outline: 2px solid var(--brand-mint);
+  outline-offset: 2px;
+}
+
+.markdown-body .code-copy:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.markdown-body .code-copy.copied {
+  background: var(--brand-mint);
+  color: var(--ink);
+}
+
 .markdown-body pre code {
   color: inherit;
   background: transparent;

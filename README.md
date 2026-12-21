@@ -109,11 +109,7 @@ file/          # 첨부 파일
 .\dist\PersonalWiki\PersonalWiki.exe
 ```
 
-브라우저에서 접속:
-
-```
-http://127.0.0.1:6885
-```
+서버가 성공적으로 시작되면 실제 포트의 `http://localhost:<포트>/`(기본값은 `http://localhost:6885/`)를 기본 웹 브라우저에서 한 번 자동으로 엽니다. 브라우저를 열지 못하면 stderr에 수동 접속 주소와 오류가 출력되며 서버는 계속 실행됩니다. 자동 열기를 끄려면 `PERSONALWIKI_NO_BROWSER=1` 환경 변수를 설정하세요.
 
 다른 폴더에 저장된 위키를 열려면 `PersonalWiki.exe --data-dir <경로>`를 사용합니다. 기존 버전에서 옮길 때는 서버를 종료하고 데이터 폴더를 백업한 뒤 그 폴더의 `PersonalWiki.exe`와 `PersonalWikiDBFix.exe`를 교체합니다.
 

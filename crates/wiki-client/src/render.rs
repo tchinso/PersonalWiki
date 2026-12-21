@@ -305,6 +305,18 @@ impl<F: FnMut(&str) -> ImageState> RenderFrame<'_, F> {
             .inner_margin(10)
             .show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
+                let row_size = vec2(
+                    ui.available_size_before_wrap().x,
+                    ui.spacing().interact_size.y,
+                );
+                ui.allocate_ui_with_layout(row_size, Layout::right_to_left(Align::Center), |ui| {
+                    if ui
+                        .add_enabled(!text.is_empty(), egui::Button::new("복사"))
+                        .clicked()
+                    {
+                        ui.ctx().copy_text(text.to_owned());
+                    }
+                });
                 egui::ScrollArea::both().max_height(330.0).show(ui, |ui| {
                     ui.add(egui::Label::new(code).extend().selectable(true));
                 });
@@ -2029,5 +2041,62 @@ mod tests {
         assert!((90.0..145.0).contains(&ready_extent), "{ready_extent}");
         let retained_extent = measure(&mut renderer, false);
         assert!((ready_extent - retained_extent).abs() <= 1.0);
+    }
+
+    #[test]
+    fn code_copy_button_copies_exact_text() {
+        let first = "  한글\t<&>\n\n    second line\n";
+        let second = "final line\n";
+        let nodes: Vec<AstNode> = serde_json::from_value(serde_json::json!([
+            {"type":"code_block", "text": first, "attrs":{"style":"", "info":"text"}},
+            {"type":"code_block", "text": second, "attrs":{"style":"", "info":"text"}}
+        ]))
+        .unwrap();
+        let root = Rect::from_min_size(pos2(0.0, 0.0), vec2(640.0, 600.0));
+        let ctx = egui::Context::default();
+        let mut renderer = NativeRenderer::default();
+        let input = |events| egui::RawInput {
+            screen_rect: Some(root),
+            events,
+            ..Default::default()
+        };
+        let first_frame = ctx.run_ui(input(Vec::new()), |ui| {
+            renderer.show(ui, &nodes, |_| ImageState::Failed);
+        });
+        let mut positions = Vec::new();
+        for shape in &first_frame.shapes {
+            if let Some(position) = text_position(&shape.shape, "복사") {
+                positions.push(position);
+            }
+        }
+        assert_eq!(positions.len(), 2);
+        for (position, expected) in positions.into_iter().zip([first, second]) {
+            let mut copies = Vec::new();
+            for pressed in [true, false] {
+                let events = vec![
+                    egui::Event::PointerMoved(position),
+                    egui::Event::PointerButton {
+                        pos: position,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ];
+                let output = ctx.run_ui(input(events), |ui| {
+                    renderer.show(ui, &nodes, |_| ImageState::Failed);
+                });
+                copies.extend(
+                    output
+                        .platform_output
+                        .commands
+                        .iter()
+                        .filter_map(|command| match command {
+                            egui::OutputCommand::CopyText(text) => Some(text.clone()),
+                            _ => None,
+                        }),
+                );
+            }
+            assert_eq!(copies, [expected.to_owned()]);
+        }
     }
 }

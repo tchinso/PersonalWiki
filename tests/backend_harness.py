@@ -114,7 +114,7 @@ def launch(directory, *, port=None, timeout=600):
         with subprocess.Popen(
             [directory / "PersonalWiki.exe"], cwd=directory, stdout=log, stderr=log,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-            env={**os.environ, "PYTHONUTF8": "1"},
+            env={**os.environ, "PYTHONUTF8": "1", "PERSONALWIKI_NO_BROWSER": "1"},
         ) as process:
             try:
                 while True:
